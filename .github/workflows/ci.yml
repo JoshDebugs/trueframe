@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install
+        run: npm ci || npm install
+      - name: Prisma generate
+        run: npx prisma generate
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm run test
+      - name: Build
+        env:
+          # build runs in demo mode; no external services required
+          APP_MODE: demo
+          DATABASE_URL: postgresql://user:pass@localhost:5432/db?schema=public
+          NEXTAUTH_SECRET: ci-secret
+        run: npm run build

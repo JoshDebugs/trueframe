@@ -1,0 +1,291 @@
+// Trueframe data model
+// Postgres + Prisma. Generate client with `npx prisma generate`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Auth (NextAuth Prisma adapter shape)
+// ---------------------------------------------------------------------------
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  createdAt     DateTime  @default(now())
+
+  // Trueframe-specific
+  credits       Int       @default(0) // 1 credit == 1 delivered, likeness-passed headshot
+
+  accounts      Account[]
+  sessions      Session[]
+  orders        Order[]
+  subscriptions Subscription[]
+  models        PersonModel[]
+  jobs          GenerationJob[]
+  images        Image[]
+  refundRequests RefundRequest[]
+  ledger        CreditLedger[]
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ---------------------------------------------------------------------------
+// Commerce
+// ---------------------------------------------------------------------------
+
+enum OrderStatus {
+  PENDING
+  PAID
+  REFUNDED
+  FAILED
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  userId          String
+  packKey         String // starter | studio | series
+  amountCents     Int
+  currency        String      @default("usd")
+  creditsGranted  Int
+  status          OrderStatus @default(PENDING)
+  stripeSessionId String?     @unique
+  stripePaymentId String?
+  createdAt       DateTime    @default(now())
+  paidAt          DateTime?
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refundRequests RefundRequest[]
+
+  @@index([userId])
+}
+
+enum SubStatus {
+  ACTIVE
+  CANCELED
+  PAST_DUE
+}
+
+model Subscription {
+  id                   String    @id @default(cuid())
+  userId               String
+  plan                 String    @default("refresh")
+  status               SubStatus @default(ACTIVE)
+  stripeSubscriptionId String?   @unique
+  stripeCustomerId     String?
+  currentPeriodEnd     DateTime?
+  createdAt            DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// Append-only audit of every credit movement (grant, consume, refund, bonus).
+model CreditLedger {
+  id        String   @id @default(cuid())
+  userId    String
+  delta     Int // +grant / -consume
+  reason    String // purchase:studio | generate | refund:order | referral | preview
+  refType   String? // order | job | subscription
+  refId     String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// AI: per-user model + generation jobs + delivered images
+// ---------------------------------------------------------------------------
+
+enum ModelStatus {
+  PENDING
+  TRAINING
+  READY
+  FAILED
+}
+
+// A per-user identity model (fine-tune / LoRA) trained from their selfies.
+model PersonModel {
+  id               String      @id @default(cuid())
+  userId           String
+  provider         String      @default("replicate")
+  status           ModelStatus @default(PENDING)
+  triggerWord      String      @default("the subject")
+  providerTrainId  String? // training run id
+  providerModelRef String? // resolved model/version ref usable for inference
+  // The reference face embedding (from the user's best selfie) used by the
+  // likeness gate. Stored as JSON array of floats.
+  refEmbedding     Json?
+  createdAt        DateTime    @default(now())
+  readyAt          DateTime?
+
+  user          User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trainingPhotos TrainingPhoto[]
+  jobs          GenerationJob[]
+
+  @@index([userId])
+}
+
+model TrainingPhoto {
+  id         String   @id @default(cuid())
+  modelId    String
+  storageKey String
+  createdAt  DateTime @default(now())
+
+  model PersonModel @relation(fields: [modelId], references: [id], onDelete: Cascade)
+
+  @@index([modelId])
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  GATING // running likeness/quality gate + regen
+  DONE
+  FAILED
+}
+
+model GenerationJob {
+  id             String    @id @default(cuid())
+  userId         String
+  modelId        String?
+  styleKey       String // see lib/ai/styles.ts
+  requestedCount Int       @default(8)
+  deliveredCount Int       @default(0)
+  status         JobStatus @default(QUEUED)
+  isPreview      Boolean   @default(false)
+  provider       String    @default("replicate")
+  providerJobId  String?
+  attempts       Int       @default(0)
+  error          String?
+  createdAt      DateTime  @default(now())
+  finishedAt     DateTime?
+
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  model  PersonModel? @relation(fields: [modelId], references: [id], onDelete: SetNull)
+  images Image[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+model Image {
+  id            String   @id @default(cuid())
+  jobId         String
+  userId        String
+  storageKey    String
+  styleKey      String
+  likenessScore Float    @default(0)
+  passedGate    Boolean  @default(false)
+  watermarked   Boolean  @default(false)
+  delivered     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  job  GenerationJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  user User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Honest refund (the wedge): customer can view all results and still refund.
+// ---------------------------------------------------------------------------
+
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  DENIED
+  PROCESSED
+}
+
+model RefundRequest {
+  id        String       @id @default(cuid())
+  userId    String
+  orderId   String
+  reason    String?
+  status    RefundStatus @default(REQUESTED)
+  createdAt DateTime     @default(now())
+  resolvedAt DateTime?
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Free-preview funnel (top of funnel, email capture)
+// ---------------------------------------------------------------------------
+
+model PreviewLead {
+  id          String   @id @default(cuid())
+  email       String
+  styleKey    String   @default("corporate")
+  uploadKeys  Json     @default("[]")
+  resultKeys  Json     @default("[]")
+  converted   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  @@index([email])
+}
+
+// ---------------------------------------------------------------------------
+// Lightweight product analytics (server-side event log)
+// ---------------------------------------------------------------------------
+
+model Event {
+  id        String   @id @default(cuid())
+  name      String
+  userId    String?
+  anonId    String?
+  props     Json?
+  createdAt DateTime @default(now())
+
+  @@index([name])
+  @@index([createdAt])
+}

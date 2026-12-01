@@ -1,0 +1,40 @@
+# Local full stack: Postgres + the Trueframe app (demo mode by default).
+# Usage: docker compose up --build
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: trueframe
+      POSTGRES_PASSWORD: trueframe
+      POSTGRES_DB: trueframe
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trueframe"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_MODE: demo
+      DATABASE_URL: postgresql://trueframe:trueframe@db:5432/trueframe?schema=public
+      NEXTAUTH_SECRET: dev-secret-change-me
+      NEXTAUTH_URL: http://localhost:3000
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      CRON_SECRET: dev-cron-secret
+    ports:
+      - "3000:3000"
+    # Run migrations then start the standalone server.
+    command: sh -c "npx prisma migrate deploy && node server.js"
+
+volumes:
+  pgdata:
